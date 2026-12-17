@@ -1,0 +1,417 @@
+Imports System.Drawing
+Imports System.Windows.Forms
+
+' 曲台帳画面(無料版・有料版共通)。
+' 有料版はこのフォームを継承し、配信回記録タブ等を追加する。
+
+Public Class MainForm
+    Inherits Form
+
+    Protected ReadOnly Ledger As New TrackLedger()
+    Protected ReadOnly DemoMode As Boolean
+
+    Private ReadOnly _grid As New DataGridView()
+    Private ReadOnly _searchBox As New TextBox()
+    Private ReadOnly _status As New Label()
+    Private ReadOnly _creditBox As New TextBox()
+    Private ReadOnly _warningBox As New TextBox()
+    Private ReadOnly _includeOptional As New CheckBox()
+    Private ReadOnly _undoButton As New Button()
+
+    Private ReadOnly _titleBox As New TextBox()
+    Private ReadOnly _authorBox As New TextBox()
+    Private ReadOnly _sourceBox As New TextBox()
+    Private ReadOnly _urlBox As New TextBox()
+    Private ReadOnly _termsBox As New TextBox()
+    Private ReadOnly _creditTextBox As New TextBox()
+    Private ReadOnly _checkedBox As New TextBox()
+    Private ReadOnly _notesBox As New TextBox()
+    Private ReadOnly _commercialBox As New ComboBox()
+    Private ReadOnly _creditReqBox As New ComboBox()
+
+    Private _selectedId As String = ""
+
+    Public Sub New()
+        Me.New(False)
+    End Sub
+
+    Public Sub New(demo As Boolean)
+        DemoMode = demo
+        Text = $"配信BGMライセンス台帳 ({EditionGate.DisplayName})"
+        Width = 1180
+        Height = 760
+        MinimumSize = New Size(980, 620)
+        StartPosition = FormStartPosition.CenterScreen
+        Font = New Font("Yu Gothic UI", 9.5F)
+
+        Dim tabs As New TabControl With {.Dock = DockStyle.Fill}
+        Dim ledgerTab As New TabPage("曲台帳")
+        ledgerTab.Controls.Add(BuildLedgerPanel())
+        tabs.TabPages.Add(ledgerTab)
+        Controls.Add(tabs)
+        ' 有料版のタブ追加・初期化は、継承側のフィールド初期化が終わる
+        ' Load イベントで行う(VBでは基底コンストラクタ時点で未初期化のため)。
+        AddHandler Me.Load, Sub(s, e)
+                                AddExtraTabs(tabs)
+                                OnFormReady()
+                            End Sub
+
+        _status.Dock = DockStyle.Bottom
+        _status.Height = 24
+        _status.Text = "曲を登録して、クレジット文を生成できます。利用条件は配布元で確認して記録してください(要確認の曲は警告表示されます)。"
+        Controls.Add(_status)
+
+        If DemoMode Then
+            Ledger.ReplaceAll(SampleData.CreateTracks())
+            RefreshGrid()
+            GenerateCredit()
+            ShowStatus("サンプル(ダミー曲)を表示中です。保存はされません。")
+        Else
+            Try
+                Ledger.ReplaceAll(LedgerStore.Load(LedgerStore.DefaultPath))
+            Catch ex As Exception
+                ShowStatus("台帳の読み込みに失敗しました: " & ex.Message)
+            End Try
+            RefreshGrid()
+            If Ledger.Tracks.Count = 0 Then
+                ShowStatus("まだ曲がありません。右側に入力して「曲を追加」、または「サンプル読込」で試せます。")
+            End If
+        End If
+    End Sub
+
+    ' 有料版でタブを追加するための拡張点(無料版では案内タブのみ)。
+    Protected Overridable Sub AddExtraTabs(tabs As TabControl)
+        Dim page As New TabPage("有料版の機能")
+        Dim label As New Label With {
+            .Dock = DockStyle.Fill,
+            .Text = "有料版では次の機能が使えます。" & vbCrLf & vbCrLf &
+                    "・配信回ごとの使用記録(いつ・どの配信で・どの曲を使ったか)" & vbCrLf &
+                    "・条件チェック警告(商用不可・クレジット未掲載・未確認の検出)" & vbCrLf &
+                    "・CSV入出力(曲台帳・配信回記録)" & vbCrLf &
+                    "・レポート出力(配信ごとのクレジット文と警告一覧)" & vbCrLf & vbCrLf &
+                    "有料版はBOOTHで販売しています。無料版の台帳データはそのまま引き継げます。",
+            .Padding = New Padding(16)}
+        page.Controls.Add(label)
+        tabs.TabPages.Add(page)
+    End Sub
+
+    Protected Overridable Sub OnFormReady()
+    End Sub
+
+    Private Function BuildLedgerPanel() As Control
+        Dim root As New TableLayoutPanel With {
+            .Dock = DockStyle.Fill, .ColumnCount = 2, .RowCount = 2}
+        root.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 58))
+        root.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 42))
+        root.RowStyles.Add(New RowStyle(SizeType.Percent, 62))
+        root.RowStyles.Add(New RowStyle(SizeType.Percent, 38))
+
+        ' 左上: 検索+一覧
+        Dim leftTop As New Panel With {.Dock = DockStyle.Fill}
+        Dim searchPanel As New FlowLayoutPanel With {
+            .Dock = DockStyle.Top, .Height = 34, .WrapContents = False}
+        searchPanel.Controls.Add(New Label With {.Text = "検索:", .AutoSize = True,
+                                                 .Margin = New Padding(6, 8, 2, 0)})
+        _searchBox.Width = 260
+        AddHandler _searchBox.TextChanged, Sub(s, e) RefreshGrid()
+        searchPanel.Controls.Add(_searchBox)
+        Dim sampleButton = MakeButton("サンプル読込")
+        AddHandler sampleButton.Click, AddressOf OnLoadSample
+        searchPanel.Controls.Add(sampleButton)
+        _grid.Dock = DockStyle.Fill
+        _grid.ReadOnly = True
+        _grid.AllowUserToAddRows = False
+        _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect
+        _grid.MultiSelect = False
+        _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
+        _grid.Columns.Add("Title", "曲名")
+        _grid.Columns.Add("Author", "作者")
+        _grid.Columns.Add("Source", "配布元")
+        _grid.Columns.Add("Commercial", "商用")
+        _grid.Columns.Add("Credit", "クレジット")
+        _grid.Columns.Add("Review", "状態")
+        AddHandler _grid.SelectionChanged, AddressOf OnGridSelection
+        leftTop.Controls.Add(_grid)
+        leftTop.Controls.Add(searchPanel)
+        root.Controls.Add(leftTop, 0, 0)
+
+        ' 右上: 編集欄
+        root.Controls.Add(BuildEditPanel(), 1, 0)
+
+        ' 下: クレジット文+警告
+        Dim bottom As New TableLayoutPanel With {
+            .Dock = DockStyle.Fill, .ColumnCount = 2, .RowCount = 2}
+        bottom.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 58))
+        bottom.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 42))
+        bottom.RowStyles.Add(New RowStyle(SizeType.Absolute, 36))
+        bottom.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+        Dim creditButtons As New FlowLayoutPanel With {.Dock = DockStyle.Fill}
+        Dim genButton = MakeButton("クレジット文を生成")
+        AddHandler genButton.Click, Sub(s, e) GenerateCredit()
+        creditButtons.Controls.Add(genButton)
+        Dim copyButton = MakeButton("クレジット文をコピー")
+        AddHandler copyButton.Click, AddressOf OnCopyCredit
+        creditButtons.Controls.Add(copyButton)
+        _includeOptional.Text = "クレジット任意の曲も含める"
+        _includeOptional.AutoSize = True
+        _includeOptional.Checked = True
+        _includeOptional.Margin = New Padding(8, 7, 0, 0)
+        creditButtons.Controls.Add(_includeOptional)
+        bottom.Controls.Add(creditButtons, 0, 0)
+        bottom.Controls.Add(New Label With {.Text = "要確認・警告(自動判定ではありません)",
+                                            .Dock = DockStyle.Fill,
+                                            .TextAlign = ContentAlignment.MiddleLeft}, 1, 0)
+        _creditBox.Multiline = True
+        _creditBox.ScrollBars = ScrollBars.Vertical
+        _creditBox.Dock = DockStyle.Fill
+        bottom.Controls.Add(_creditBox, 0, 1)
+        _warningBox.Multiline = True
+        _warningBox.ReadOnly = True
+        _warningBox.ScrollBars = ScrollBars.Vertical
+        _warningBox.Dock = DockStyle.Fill
+        bottom.Controls.Add(_warningBox, 1, 1)
+        root.Controls.Add(bottom, 0, 1)
+        root.SetColumnSpan(bottom, 2)
+        Return root
+    End Function
+
+    Private Function BuildEditPanel() As Control
+        Dim panel As New TableLayoutPanel With {
+            .Dock = DockStyle.Fill, .ColumnCount = 2, .Padding = New Padding(8)}
+        panel.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 118))
+        panel.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
+        Dim row = 0
+        AddField(panel, row, "曲名*", _titleBox)
+        AddField(panel, row, "作者", _authorBox)
+        AddField(panel, row, "配布元", _sourceBox)
+        AddField(panel, row, "配布元URL", _urlBox)
+        _commercialBox.DropDownStyle = ComboBoxStyle.DropDownList
+        _commercialBox.Items.AddRange(New Object() {"未確認", "商用可", "商用不可", "要確認"})
+        _commercialBox.SelectedIndex = 0
+        AddField(panel, row, "商用可否(記録)", _commercialBox)
+        _creditReqBox.DropDownStyle = ComboBoxStyle.DropDownList
+        _creditReqBox.Items.AddRange(New Object() {"未確認", "必須", "任意", "不要"})
+        _creditReqBox.SelectedIndex = 0
+        AddField(panel, row, "クレジット要否", _creditReqBox)
+        _termsBox.Multiline = True
+        _termsBox.Height = 52
+        AddField(panel, row, "利用条件メモ", _termsBox)
+        AddField(panel, row, "指定クレジット文", _creditTextBox)
+        AddField(panel, row, "確認日", _checkedBox)
+        AddField(panel, row, "メモ", _notesBox)
+
+        Dim buttons As New FlowLayoutPanel With {.Dock = DockStyle.Fill}
+        Dim addButton = MakeButton("曲を追加")
+        AddHandler addButton.Click, AddressOf OnAdd
+        buttons.Controls.Add(addButton)
+        Dim updateButton = MakeButton("選択を更新")
+        AddHandler updateButton.Click, AddressOf OnUpdate
+        buttons.Controls.Add(updateButton)
+        Dim deleteButton = MakeButton("選択を削除")
+        AddHandler deleteButton.Click, AddressOf OnDelete
+        buttons.Controls.Add(deleteButton)
+        _undoButton.Text = "元に戻す"
+        _undoButton.AutoSize = True
+        _undoButton.Enabled = False
+        AddHandler _undoButton.Click, AddressOf OnUndo
+        buttons.Controls.Add(_undoButton)
+        Dim clearButton = MakeButton("入力をクリア")
+        AddHandler clearButton.Click, Sub(s, e) ClearFields()
+        buttons.Controls.Add(clearButton)
+        panel.Controls.Add(buttons, 0, row)
+        panel.SetColumnSpan(buttons, 2)
+        Return panel
+    End Function
+
+    Private Shared Sub AddField(panel As TableLayoutPanel, ByRef row As Integer,
+                                labelText As String, control As Control)
+        panel.Controls.Add(New Label With {.Text = labelText, .AutoSize = True,
+                                           .Margin = New Padding(0, 6, 4, 0)}, 0, row)
+        control.Dock = DockStyle.Fill
+        panel.Controls.Add(control, 1, row)
+        row += 1
+    End Sub
+
+    Protected Shared Function MakeButton(text As String) As Button
+        Return New Button With {.Text = text, .AutoSize = True,
+                                .Margin = New Padding(3, 3, 3, 3)}
+    End Function
+
+    Protected Sub ShowStatus(text As String)
+        _status.Text = text
+    End Sub
+
+    Protected Sub RefreshGrid()
+        Dim selected = _selectedId
+        _grid.Rows.Clear()
+        For Each t In Ledger.Search(_searchBox.Text)
+            Dim idx = _grid.Rows.Add(t.Title, t.Author, t.SourceName,
+                TrackLabels.CommercialLabel(t.Commercial),
+                TrackLabels.CreditLabel(t.Credit),
+                If(t.NeedsReview, "要確認", "記録済み"))
+            _grid.Rows(idx).Tag = t.Id
+            If t.Id = selected Then _grid.Rows(idx).Selected = True
+        Next
+        RefreshWarnings()
+        _undoButton.Enabled = Ledger.CanUndoRemove
+    End Sub
+
+    Private Sub RefreshWarnings()
+        Dim warnings = CreditGenerator.ReviewWarnings(Ledger.Tracks)
+        If warnings.Count = 0 Then
+            _warningBox.Text = "要確認の曲はありません。" & vbCrLf & CreditGenerator.Disclaimer
+        Else
+            _warningBox.Text = String.Join(vbCrLf, warnings) & vbCrLf & vbCrLf &
+                               CreditGenerator.Disclaimer
+        End If
+        _warningBox.SelectionStart = 0
+        _warningBox.ScrollToCaret()
+    End Sub
+
+    Protected Sub GenerateCredit()
+        _creditBox.Text = CreditGenerator.Generate(Ledger.Tracks, _includeOptional.Checked)
+        _creditBox.SelectionStart = 0
+        _creditBox.ScrollToCaret()
+    End Sub
+
+    Protected Function CreditText() As String
+        Return _creditBox.Text
+    End Function
+
+    Private Sub OnGridSelection(sender As Object, e As EventArgs)
+        If _grid.SelectedRows.Count = 0 Then Return
+        Dim id = TryCast(_grid.SelectedRows(0).Tag, String)
+        If String.IsNullOrEmpty(id) Then Return
+        Dim t = Ledger.FindById(id)
+        If t Is Nothing Then Return
+        _selectedId = t.Id
+        _titleBox.Text = t.Title
+        _authorBox.Text = t.Author
+        _sourceBox.Text = t.SourceName
+        _urlBox.Text = t.SourceUrl
+        _termsBox.Text = t.TermsMemo
+        _creditTextBox.Text = t.CreditText
+        _checkedBox.Text = t.CheckedDate
+        _notesBox.Text = t.Notes
+        _commercialBox.SelectedItem = TrackLabels.CommercialLabel(t.Commercial)
+        _creditReqBox.SelectedItem = TrackLabels.CreditLabel(t.Credit)
+    End Sub
+
+    Private Function ReadFields(id As String) As TrackEntry
+        Return New TrackEntry With {
+            .Id = If(String.IsNullOrEmpty(id), Guid.NewGuid().ToString("N"), id),
+            .Title = _titleBox.Text.Trim(),
+            .Author = _authorBox.Text.Trim(),
+            .SourceName = _sourceBox.Text.Trim(),
+            .SourceUrl = _urlBox.Text.Trim(),
+            .TermsMemo = _termsBox.Text.Trim(),
+            .CreditText = _creditTextBox.Text.Trim(),
+            .CheckedDate = _checkedBox.Text.Trim(),
+            .Notes = _notesBox.Text.Trim(),
+            .Commercial = TrackLabels.ParseCommercial(CStr(_commercialBox.SelectedItem)),
+            .Credit = TrackLabels.ParseCredit(CStr(_creditReqBox.SelectedItem))}
+    End Function
+
+    Private Sub ClearFields()
+        _selectedId = ""
+        For Each box In {_titleBox, _authorBox, _sourceBox, _urlBox, _termsBox,
+                         _creditTextBox, _checkedBox, _notesBox}
+            box.Clear()
+        Next
+        _commercialBox.SelectedIndex = 0
+        _creditReqBox.SelectedIndex = 0
+    End Sub
+
+    Private Sub SaveLedger()
+        If DemoMode Then Return
+        Try
+            LedgerStore.Save(LedgerStore.DefaultPath, Ledger.Tracks)
+        Catch ex As Exception
+            MessageBox.Show("台帳の保存に失敗しました: " & ex.Message, "エラー",
+                            MessageBoxButtons.OK, MessageBoxIcon.Error)
+        End Try
+    End Sub
+
+    Private Sub OnAdd(sender As Object, e As EventArgs)
+        Dim entry = ReadFields("")
+        Dim err = Ledger.Add(entry)
+        If err <> "" Then
+            MessageBox.Show(err, "入力確認", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Return
+        End If
+        _selectedId = entry.Id
+        SaveLedger()
+        RefreshGrid()
+        GenerateCredit()
+        ShowStatus($"「{entry.Title}」を追加しました。")
+    End Sub
+
+    Private Sub OnUpdate(sender As Object, e As EventArgs)
+        If _selectedId = "" Then
+            MessageBox.Show("先に一覧から曲を選択してください。", "入力確認",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Return
+        End If
+        Dim err = Ledger.Update(ReadFields(_selectedId))
+        If err <> "" Then
+            MessageBox.Show(err, "入力確認", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Return
+        End If
+        SaveLedger()
+        RefreshGrid()
+        GenerateCredit()
+        ShowStatus("選択した曲を更新しました。")
+    End Sub
+
+    Private Sub OnDelete(sender As Object, e As EventArgs)
+        If _selectedId = "" Then
+            MessageBox.Show("先に一覧から曲を選択してください。", "入力確認",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Return
+        End If
+        Dim t = Ledger.FindById(_selectedId)
+        If t Is Nothing Then Return
+        Dim answer = MessageBox.Show(
+            $"「{t.Title}」を台帳から削除しますか?" & vbCrLf &
+            "削除後も「元に戻す」で直前の1件を復元できます。",
+            "削除の確認", MessageBoxButtons.YesNo, MessageBoxIcon.Question)
+        If answer <> DialogResult.Yes Then Return
+        Ledger.RemoveById(_selectedId)
+        _selectedId = ""
+        ClearFields()
+        SaveLedger()
+        RefreshGrid()
+        GenerateCredit()
+        ShowStatus($"「{t.Title}」を削除しました。「元に戻す」で復元できます。")
+    End Sub
+
+    Private Sub OnUndo(sender As Object, e As EventArgs)
+        If Ledger.UndoRemove() Then
+            SaveLedger()
+            RefreshGrid()
+            GenerateCredit()
+            ShowStatus("削除した曲を元に戻しました。")
+        End If
+    End Sub
+
+    Private Sub OnLoadSample(sender As Object, e As EventArgs)
+        Dim answer = MessageBox.Show(
+            "サンプル(ダミー曲4件)を読み込みます。現在の台帳表示は置き換わります。" & vbCrLf &
+            "続行しますか?",
+            "サンプル読込の確認", MessageBoxButtons.YesNo, MessageBoxIcon.Question)
+        If answer <> DialogResult.Yes Then Return
+        Ledger.ReplaceAll(SampleData.CreateTracks())
+        _selectedId = ""
+        ClearFields()
+        SaveLedger()
+        RefreshGrid()
+        GenerateCredit()
+        ShowStatus("サンプル(ダミー曲)を読み込みました。不要な曲は削除してください。")
+    End Sub
+
+    Private Sub OnCopyCredit(sender As Object, e As EventArgs)
+        If String.IsNullOrWhiteSpace(_creditBox.Text) Then GenerateCredit()
+        Clipboard.SetText(_creditBox.Text)
+        ShowStatus("クレジット文をコピーしました。配信の概要欄などに貼り付けてください。")
+    End Sub
+End Class
