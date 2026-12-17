@@ -52,6 +52,9 @@ Public Class MainForm
         ' 有料版のタブ追加・初期化は、継承側のフィールド初期化が終わる
         ' Load イベントで行う(VBでは基底コンストラクタ時点で未初期化のため)。
         AddHandler Me.Load, Sub(s, e)
+                                ' 表示後に先頭へ戻す(生成直後は末尾へスクロールするため)
+                                If _creditBox.Text <> "" Then GenerateCredit()
+                                RefreshWarnings()
                                 AddExtraTabs(tabs)
                                 OnFormReady()
                             End Sub

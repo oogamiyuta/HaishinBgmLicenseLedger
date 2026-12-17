@@ -41,7 +41,7 @@ Public Module SelfTestRunner
 
         ' 1. クレジット必須の曲が生成文に入る
         Dim credit = CreditGenerator.Generate(tracks, True)
-        Check("クレジット必須曲を含む", credit.Contains("あさのカフェ"), credit)
+        Check("クレジット必須曲を含む", credit.StartsWith("【BGMクレジット】") AndAlso credit.Contains("あさのカフェ"), credit)
         ' 2. 指定クレジット文が優先される
         Check("指定クレジット文を優先",
               credit.Contains("BGM: ゆうやけドライブ / サンプル作曲者B"), credit)

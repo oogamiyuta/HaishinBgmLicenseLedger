@@ -28,7 +28,7 @@ End Function
 ' クレジット必須の曲(任意は includeOptional=True のとき)で文を作る。
 Public Function Generate(tracks As IEnumerable(Of TrackEntry),
 includeOptional As Boolean) As String
-Dim lines As New List(Of String) From {""}
+Dim lines As New List(Of String) From {"【BGMクレジット】"}
 Dim targets = tracks.Where(Function(t) _
 t.Credit = CreditRequirement.Required OrElse
 (includeOptional AndAlso t.Credit = CreditRequirement.Optional)).ToList()
