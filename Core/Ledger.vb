@@ -128,3 +128,38 @@ Public Module LedgerStore
         Return If(list, New List(Of TrackEntry)())
     End Function
 End Module
+
+' プロジェクト(名前+選択した素材ID)のJSON保存/読み込み。
+' 台帳(ledger.json)とは別ファイルにし、台帳の形式は変えない。
+Public Module ProjectStore
+    Public ReadOnly Property DefaultPath As String
+        Get
+            Return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "HaishinBgmLicenseLedger", "project.json")
+        End Get
+    End Property
+
+    Private Function Options() As JsonSerializerOptions
+        Dim o As New JsonSerializerOptions With {.WriteIndented = True}
+        o.Converters.Add(New JsonStringEnumConverter())
+        Return o
+    End Function
+
+    Public Sub Save(filePath As String, project As CreditProject)
+        Dim dir = Path.GetDirectoryName(filePath)
+        If Not String.IsNullOrEmpty(dir) Then Directory.CreateDirectory(dir)
+        Dim json = JsonSerializer.Serialize(project, Options())
+        Dim tmp = filePath & ".tmp"
+        File.WriteAllText(tmp, json, New UTF8Encoding(False))
+        If File.Exists(filePath) Then File.Delete(filePath)
+        File.Move(tmp, filePath)
+    End Sub
+
+    Public Function Load(filePath As String) As CreditProject
+        If Not File.Exists(filePath) Then Return Nothing
+        Dim json = File.ReadAllText(filePath, Encoding.UTF8)
+        If String.IsNullOrWhiteSpace(json) Then Return Nothing
+        Return JsonSerializer.Deserialize(Of CreditProject)(json, Options())
+    End Function
+End Module

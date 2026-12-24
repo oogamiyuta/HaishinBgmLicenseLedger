@@ -28,6 +28,15 @@ Public Class MainForm
     Private ReadOnly _notesBox As New TextBox()
     Private ReadOnly _commercialBox As New ComboBox()
     Private ReadOnly _creditReqBox As New ComboBox()
+    Private ReadOnly _categoryBox As New ComboBox()
+
+    ' プロジェクトタブ用
+    Private ReadOnly _projectNameBox As New TextBox()
+    Private ReadOnly _projectList As New CheckedListBox()
+    Private ReadOnly _projectCreditBox As New TextBox()
+    Private ReadOnly _projectIncludeOptional As New CheckBox()
+    Private ReadOnly _projectListIds As New List(Of String)()
+    Private _currentProject As CreditProject = Nothing
 
     Private _selectedId As String = ""
 
@@ -48,6 +57,9 @@ Public Class MainForm
         Dim ledgerTab As New TabPage("曲台帳")
         ledgerTab.Controls.Add(BuildLedgerPanel())
         tabs.TabPages.Add(ledgerTab)
+        Dim projectTab As New TabPage("プロジェクト・クレジット")
+        projectTab.Controls.Add(BuildProjectPanel())
+        tabs.TabPages.Add(projectTab)
         Controls.Add(tabs)
         ' 有料版のタブ追加・初期化は、継承側のフィールド初期化が終わる
         ' Load イベントで行う(VBでは基底コンストラクタ時点で未初期化のため)。
@@ -55,6 +67,7 @@ Public Class MainForm
                                 ' 表示後に先頭へ戻す(生成直後は末尾へスクロールするため)
                                 If _creditBox.Text <> "" Then GenerateCredit()
                                 RefreshWarnings()
+                                InitProjectTab()
                                 AddExtraTabs(tabs)
                                 OnFormReady()
                             End Sub
@@ -91,7 +104,8 @@ Public Class MainForm
                     "・配信回ごとの使用記録(いつ・どの配信で・どの曲を使ったか)" & vbCrLf &
                     "・条件チェック警告(商用不可・クレジット未掲載・未確認の検出)" & vbCrLf &
                     "・CSV入出力(曲台帳・配信回記録)" & vbCrLf &
-                    "・レポート出力(配信ごとのクレジット文と警告一覧)" & vbCrLf & vbCrLf &
+                    "・レポート出力(配信ごとのクレジット文と警告一覧)" & vbCrLf &
+                    "・エンディングロール文の書き出し(プロジェクトのクレジットを動画末尾用に整形)" & vbCrLf & vbCrLf &
                     "有料版はBOOTHで販売しています。無料版の台帳データはそのまま引き継げます。",
             .Padding = New Padding(16)}
         page.Controls.Add(label)
@@ -128,6 +142,7 @@ Public Class MainForm
         _grid.MultiSelect = False
         _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
         _grid.Columns.Add("Title", "曲名")
+        _grid.Columns.Add("Category", "カテゴリ")
         _grid.Columns.Add("Author", "作者")
         _grid.Columns.Add("Source", "配布元")
         _grid.Columns.Add("Commercial", "商用")
@@ -196,6 +211,10 @@ Public Class MainForm
         _creditReqBox.Items.AddRange(New Object() {"未確認", "必須", "任意", "不要"})
         _creditReqBox.SelectedIndex = 0
         AddField(panel, row, "クレジット要否", _creditReqBox)
+        _categoryBox.DropDownStyle = ComboBoxStyle.DropDownList
+        _categoryBox.Items.AddRange(New Object() {"BGM", "効果音", "画像・動画素材", "フォント", "MOD", "その他"})
+        _categoryBox.SelectedIndex = 0
+        AddField(panel, row, "カテゴリ", _categoryBox)
         _termsBox.Multiline = True
         _termsBox.Height = 52
         AddField(panel, row, "利用条件メモ", _termsBox)
@@ -248,7 +267,7 @@ Public Class MainForm
         Dim selected = _selectedId
         _grid.Rows.Clear()
         For Each t In Ledger.Search(_searchBox.Text)
-            Dim idx = _grid.Rows.Add(t.Title, t.Author, t.SourceName,
+            Dim idx = _grid.Rows.Add(t.Title, TrackLabels.CategoryLabel(t.Category), t.Author, t.SourceName,
                 TrackLabels.CommercialLabel(t.Commercial),
                 TrackLabels.CreditLabel(t.Credit),
                 If(t.NeedsReview, "要確認", "記録済み"))
@@ -257,6 +276,7 @@ Public Class MainForm
         Next
         RefreshWarnings()
         _undoButton.Enabled = Ledger.CanUndoRemove
+        RefreshProjectList()
     End Sub
 
     Private Sub RefreshWarnings()
@@ -298,6 +318,7 @@ Public Class MainForm
         _notesBox.Text = t.Notes
         _commercialBox.SelectedItem = TrackLabels.CommercialLabel(t.Commercial)
         _creditReqBox.SelectedItem = TrackLabels.CreditLabel(t.Credit)
+        _categoryBox.SelectedItem = TrackLabels.CategoryLabel(t.Category)
     End Sub
 
     Private Function ReadFields(id As String) As TrackEntry
@@ -312,6 +333,7 @@ Public Class MainForm
             .CheckedDate = _checkedBox.Text.Trim(),
             .Notes = _notesBox.Text.Trim(),
             .Commercial = TrackLabels.ParseCommercial(CStr(_commercialBox.SelectedItem)),
+            .Category = TrackLabels.ParseCategory(CStr(_categoryBox.SelectedItem)),
             .Credit = TrackLabels.ParseCredit(CStr(_creditReqBox.SelectedItem))}
     End Function
 
@@ -323,6 +345,7 @@ Public Class MainForm
         Next
         _commercialBox.SelectedIndex = 0
         _creditReqBox.SelectedIndex = 0
+        _categoryBox.SelectedIndex = 0
     End Sub
 
     Private Sub SaveLedger()
@@ -410,6 +433,176 @@ Public Class MainForm
         RefreshGrid()
         GenerateCredit()
         ShowStatus("サンプル(ダミー曲)を読み込みました。不要な曲は削除してください。")
+    End Sub
+
+
+    ' ---- プロジェクト・クレジット(プロジェクト単位の素材選択+カテゴリ横断の概要欄文生成) ----
+
+    Private Function BuildProjectPanel() As Control
+        Dim root As New TableLayoutPanel With {
+            .Dock = DockStyle.Fill, .ColumnCount = 2, .RowCount = 2}
+        root.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 50))
+        root.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 50))
+        root.RowStyles.Add(New RowStyle(SizeType.Absolute, 76))
+        root.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+
+        Dim top As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .WrapContents = True}
+        top.Controls.Add(New Label With {.Text = "プロジェクト名:", .AutoSize = True,
+                                         .Margin = New Padding(6, 8, 2, 0)})
+        _projectNameBox.Width = 280
+        top.Controls.Add(_projectNameBox)
+        Dim refreshButton = MakeButton("素材一覧を更新")
+        AddHandler refreshButton.Click, Sub(s, e) RefreshProjectList()
+        top.Controls.Add(refreshButton)
+        Dim saveButton = MakeButton("プロジェクトを保存")
+        AddHandler saveButton.Click, AddressOf OnSaveProject
+        top.Controls.Add(saveButton)
+        Dim loadButton = MakeButton("保存済みを読込")
+        AddHandler loadButton.Click, AddressOf OnLoadProject
+        top.Controls.Add(loadButton)
+        top.Controls.Add(New Label With {
+            .Text = "使う素材にチェックを入れて「概要欄文を生成」を押してください。エンディングロール文の書き出しは有料版の機能です。",
+            .AutoSize = True, .Margin = New Padding(6, 6, 2, 0)})
+        root.Controls.Add(top, 0, 0)
+        root.SetColumnSpan(top, 2)
+
+        _projectList.Dock = DockStyle.Fill
+        _projectList.CheckOnClick = True
+        root.Controls.Add(_projectList, 0, 1)
+
+        Dim right As New TableLayoutPanel With {
+            .Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 2}
+        right.RowStyles.Add(New RowStyle(SizeType.Absolute, 36))
+        right.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+        Dim buttons As New FlowLayoutPanel With {.Dock = DockStyle.Fill}
+        Dim genButton = MakeButton("概要欄文を生成")
+        AddHandler genButton.Click, Sub(s, e) GenerateProjectCredit()
+        buttons.Controls.Add(genButton)
+        Dim copyButton = MakeButton("概要欄文をコピー")
+        AddHandler copyButton.Click, AddressOf OnCopyProjectCredit
+        buttons.Controls.Add(copyButton)
+        _projectIncludeOptional.Text = "クレジット任意の素材も含める"
+        _projectIncludeOptional.AutoSize = True
+        _projectIncludeOptional.Checked = True
+        _projectIncludeOptional.Margin = New Padding(8, 7, 0, 0)
+        buttons.Controls.Add(_projectIncludeOptional)
+        right.Controls.Add(buttons, 0, 0)
+        _projectCreditBox.Multiline = True
+        _projectCreditBox.ScrollBars = ScrollBars.Vertical
+        _projectCreditBox.Dock = DockStyle.Fill
+        right.Controls.Add(_projectCreditBox, 0, 1)
+        root.Controls.Add(right, 1, 1)
+        Return root
+    End Function
+
+    Private Sub InitProjectTab()
+        If DemoMode Then
+            _currentProject = SampleData.CreateProject()
+            _projectNameBox.Text = _currentProject.Name
+            RefreshProjectList(New HashSet(Of String)(_currentProject.TrackIds))
+            GenerateProjectCredit()
+            Return
+        End If
+        Try
+            Dim saved = ProjectStore.Load(ProjectStore.DefaultPath)
+            If saved IsNot Nothing Then
+                _currentProject = saved
+                _projectNameBox.Text = saved.Name
+                RefreshProjectList(New HashSet(Of String)(If(saved.TrackIds, New List(Of String)())))
+            Else
+                RefreshProjectList()
+            End If
+        Catch ex As Exception
+            ShowStatus("プロジェクトの読み込みに失敗しました: " & ex.Message)
+            RefreshProjectList()
+        End Try
+    End Sub
+
+    Private Sub RefreshProjectList(Optional checkIds As HashSet(Of String) = Nothing)
+        If _projectList Is Nothing Then Return
+        Dim keep As HashSet(Of String)
+        If checkIds IsNot Nothing Then
+            keep = checkIds
+        Else
+            keep = New HashSet(Of String)(CheckedProjectIds())
+        End If
+        _projectList.Items.Clear()
+        _projectListIds.Clear()
+        For Each track In Ledger.Tracks
+            Dim idx = _projectList.Items.Add(
+                $"[{TrackLabels.CategoryLabel(track.Category)}] {track.Title} / {track.Author}")
+            _projectListIds.Add(track.Id)
+            If keep.Contains(track.Id) Then _projectList.SetItemChecked(idx, True)
+        Next
+    End Sub
+
+    Private Function CheckedProjectIds() As List(Of String)
+        Dim ids As New List(Of String)()
+        For i = 0 To _projectList.CheckedIndices.Count - 1
+            Dim idx = _projectList.CheckedIndices(i)
+            If idx >= 0 AndAlso idx < _projectListIds.Count Then ids.Add(_projectListIds(idx))
+        Next
+        Return ids
+    End Function
+
+    Private Function CurrentProjectFromUi() As CreditProject
+        If _currentProject Is Nothing Then _currentProject = New CreditProject()
+        _currentProject.Name = _projectNameBox.Text.Trim()
+        _currentProject.TrackIds = CheckedProjectIds()
+        Return _currentProject
+    End Function
+
+    Private Sub GenerateProjectCredit()
+        Dim project = CurrentProjectFromUi()
+        _projectCreditBox.Text = CreditGenerator.GenerateProjectCredit(
+            project, project.SelectTracks(Ledger.Tracks), _projectIncludeOptional.Checked)
+        _projectCreditBox.SelectionStart = 0
+        _projectCreditBox.ScrollToCaret()
+    End Sub
+
+    Private Sub OnSaveProject(sender As Object, e As EventArgs)
+        Dim project = CurrentProjectFromUi()
+        Dim err = CreditProject.Validate(project)
+        If err <> "" Then
+            MessageBox.Show(err, "入力確認", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Return
+        End If
+        If DemoMode Then
+            ShowStatus("サンプル表示中はプロジェクトを保存しません。")
+            Return
+        End If
+        Try
+            ProjectStore.Save(ProjectStore.DefaultPath, project)
+            ShowStatus($"プロジェクト「{project.Name}」(素材{project.TrackIds.Count}件)を保存しました。")
+        Catch ex As Exception
+            MessageBox.Show("プロジェクトの保存に失敗しました: " & ex.Message, "エラー",
+                            MessageBoxButtons.OK, MessageBoxIcon.Error)
+        End Try
+    End Sub
+
+    Private Sub OnLoadProject(sender As Object, e As EventArgs)
+        Try
+            Dim saved = ProjectStore.Load(ProjectStore.DefaultPath)
+            If saved Is Nothing Then
+                MessageBox.Show("保存済みのプロジェクトがありません。", "プロジェクト読込",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information)
+                Return
+            End If
+            _currentProject = saved
+            _projectNameBox.Text = saved.Name
+            RefreshProjectList(New HashSet(Of String)(If(saved.TrackIds, New List(Of String)())))
+            GenerateProjectCredit()
+            ShowStatus($"プロジェクト「{saved.Name}」を読み込みました。")
+        Catch ex As Exception
+            MessageBox.Show("プロジェクトの読み込みに失敗しました: " & ex.Message, "エラー",
+                            MessageBoxButtons.OK, MessageBoxIcon.Error)
+        End Try
+    End Sub
+
+    Private Sub OnCopyProjectCredit(sender As Object, e As EventArgs)
+        If String.IsNullOrWhiteSpace(_projectCreditBox.Text) Then GenerateProjectCredit()
+        Clipboard.SetText(_projectCreditBox.Text)
+        ShowStatus("概要欄文をコピーしました。YouTubeの概要欄などに貼り付けてください。")
     End Sub
 
     Private Sub OnCopyCredit(sender As Object, e As EventArgs)
