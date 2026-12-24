@@ -102,6 +102,87 @@ Public Module SelfTestRunner
         Check("無料版ゲート",
               EditionGate.Current = Edition.Free AndAlso Not EditionGate.CanSessionLog AndAlso
               Not EditionGate.CanCsvImportExport AndAlso Not EditionGate.CanReport, "")
+
+        ' 15. カテゴリラベルの往復
+        Check("カテゴリラベル往復",
+              TrackLabels.ParseCategory(TrackLabels.CategoryLabel(AssetCategory.SoundEffect)) = AssetCategory.SoundEffect AndAlso
+              TrackLabels.ParseCategory(TrackLabels.CategoryLabel(AssetCategory.ImageVideo)) = AssetCategory.ImageVideo AndAlso
+              TrackLabels.ParseCategory(TrackLabels.CategoryLabel(AssetCategory.Font)) = AssetCategory.Font AndAlso
+              TrackLabels.ParseCategory(TrackLabels.CategoryLabel(AssetCategory.[Mod])) = AssetCategory.[Mod], "")
+        ' 16. プロジェクト単位・カテゴリ横断の概要欄文生成
+        Dim pBgm As New TrackEntry With {.Id = "p1", .Title = "プロジェクトBGM(ダミー)", .Author = "作者P1",
+            .SourceName = "配布元P", .Category = AssetCategory.Bgm, .Commercial = CommercialUse.Allowed,
+            .Credit = CreditRequirement.Required, .CheckedDate = "2026-12-01"}
+        Dim pSe As New TrackEntry With {.Id = "p2", .Title = "決定音(ダミー)", .Author = "作者P2",
+            .SourceName = "配布元P", .Category = AssetCategory.SoundEffect, .Commercial = CommercialUse.Allowed,
+            .Credit = CreditRequirement.Optional, .CheckedDate = "2026-12-01"}
+        Dim pFont As New TrackEntry With {.Id = "p3", .Title = "サンプルフォント(ダミー)", .Author = "作者P3",
+            .SourceName = "配布元P", .Category = AssetCategory.Font, .Commercial = CommercialUse.Allowed,
+            .Credit = CreditRequirement.Required, .CheckedDate = "2026-12-01"}
+        Dim pMod As New TrackEntry With {.Id = "p4", .Title = "サンプルMOD(ダミー)", .Author = "作者P4",
+            .SourceName = "配布元P", .Category = AssetCategory.[Mod], .Commercial = CommercialUse.Unknown,
+            .Credit = CreditRequirement.Required, .CheckedDate = ""}
+        Dim pImg As New TrackEntry With {.Id = "p5", .Title = "表記不要素材(ダミー)", .Author = "作者P5",
+            .SourceName = "配布元P", .Category = AssetCategory.ImageVideo, .Commercial = CommercialUse.Allowed,
+            .Credit = CreditRequirement.NotRequired, .CheckedDate = "2026-12-01"}
+        Dim pUnselected As New TrackEntry With {.Id = "p6", .Title = "未選択BGM(ダミー)", .Author = "作者P6",
+            .SourceName = "配布元P", .Category = AssetCategory.Bgm, .Commercial = CommercialUse.Allowed,
+            .Credit = CreditRequirement.Required, .CheckedDate = "2026-12-01"}
+        Dim allAssets As New List(Of TrackEntry) From {pBgm, pSe, pFont, pMod, pImg, pUnselected}
+        Dim project As New CreditProject With {.Name = "テスト動画プロジェクト(ダミー)"}
+        project.TrackIds.AddRange(New String() {"p1", "p2", "p3", "p4", "p5"})
+        Dim selected = project.SelectTracks(allAssets)
+        Check("プロジェクト選択は未選択素材を含まない",
+              selected.Count = 5 AndAlso Not selected.Contains(pUnselected), "")
+        Dim projectCredit = CreditGenerator.GenerateProjectCredit(project, selected, True)
+        Check("プロジェクト概要欄文の見出しと収録",
+              projectCredit.StartsWith("【使用素材クレジット】") AndAlso
+              projectCredit.Contains("プロジェクト: テスト動画プロジェクト(ダミー)") AndAlso
+              projectCredit.Contains("■BGM") AndAlso projectCredit.Contains("■効果音") AndAlso
+              projectCredit.Contains("■フォント") AndAlso projectCredit.Contains("■MOD") AndAlso
+              projectCredit.Contains("プロジェクトBGM(ダミー)") AndAlso
+              projectCredit.Contains("サンプルフォント(ダミー)"), projectCredit)
+        Check("プロジェクト概要欄文の除外(表記不要・未選択)",
+              Not projectCredit.Contains("表記不要素材") AndAlso
+              Not projectCredit.Contains("未選択BGM") AndAlso
+              Not projectCredit.Contains("■画像・動画素材"), projectCredit)
+        Check("プロジェクト概要欄文のカテゴリ順",
+              projectCredit.IndexOf("■BGM") < projectCredit.IndexOf("■効果音") AndAlso
+              projectCredit.IndexOf("■効果音") < projectCredit.IndexOf("■フォント") AndAlso
+              projectCredit.IndexOf("■フォント") < projectCredit.IndexOf("■MOD"), projectCredit)
+        ' 17. 任意素材は includeOptional=False でプロジェクト文からも外れる
+        Dim projectRequiredOnly = CreditGenerator.GenerateProjectCredit(project, selected, False)
+        Check("プロジェクト任意素材の除外",
+              Not projectRequiredOnly.Contains("決定音") AndAlso
+              projectRequiredOnly.Contains("プロジェクトBGM(ダミー)"), projectRequiredOnly)
+        ' 18. 未確認素材(MOD)はプロジェクト文でも要確認として併記される
+        Check("プロジェクト未確認素材の要確認併記",
+              projectCredit.Contains("要確認") AndAlso projectCredit.Contains("サンプルMOD(ダミー)"), projectCredit)
+        ' 19. プロジェクトのJSON保存/読み込みの往復
+        Dim projectPath = IO.Path.Combine(tmpDir, "project.json")
+        ProjectStore.Save(projectPath, project)
+        Dim loadedProject = ProjectStore.Load(projectPath)
+        Check("プロジェクトJSON往復",
+              loadedProject IsNot Nothing AndAlso loadedProject.Name = project.Name AndAlso
+              loadedProject.TrackIds.Count = 5 AndAlso loadedProject.TrackIds(2) = "p3", "")
+        Check("未保存プロジェクトはNothing",
+              ProjectStore.Load(IO.Path.Combine(tmpDir, "no-project.json")) Is Nothing, "")
+        ' 20. 無料版ゲート: プロジェクト概要欄文は可、エンディングロール書き出しは不可
+        Check("無料版プロジェクト範囲",
+              EditionGate.CanProjectCredit AndAlso Not EditionGate.CanEndingRollExport, "")
+        ' 21. サンプルプロジェクトからカテゴリ横断文が生成できる
+        Dim sampleProject = SampleData.CreateProject()
+        Dim sampleProjectCredit = CreditGenerator.GenerateProjectCredit(
+            sampleProject, sampleProject.SelectTracks(SampleData.CreateTracks()), True)
+        Check("サンプルプロジェクト生成",
+              sampleProjectCredit.Contains("■BGM") AndAlso
+              sampleProjectCredit.Contains("■効果音") AndAlso
+              sampleProjectCredit.Contains("要確認") AndAlso
+              sampleProjectCredit.Contains("ほしぞらワルツ"), sampleProjectCredit)
+        File.WriteAllText(Path.Combine(outputDir, "sample-project-credit.txt"),
+                          sampleProjectCredit & vbCrLf & vbCrLf & CreditGenerator.Disclaimer,
+                          New UTF8Encoding(False))
+
         ' 生成サンプルも残す(目視確認用、ダミーのみ)
         File.WriteAllText(Path.Combine(outputDir, "sample-credit.txt"),
                           credit & vbCrLf & vbCrLf & CreditGenerator.Disclaimer,
